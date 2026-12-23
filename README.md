@@ -3,7 +3,8 @@
 Builds Debian 13 (trixie) packages, amd64 and arm64, from the latest releases of
 [indi](https://github.com/indilib/indi) and
 [indi-3rdparty](https://github.com/indilib/indi-3rdparty), and serves them as an
-APT repository on GitHub Pages. No upstream source is stored here.
+APT repository on GitHub Pages. Packages are split like in the upstream Ubuntu PPA:
+one per library and driver, plus the `indi-full` meta package. No upstream source is stored here.
 Unofficial builds.
 
 ## Install the packages (Debian 13, amd64 or arm64)
@@ -17,10 +18,10 @@ echo "deb [signed-by=/usr/share/keyrings/indi-repo.gpg] https://papaf76.github.i
 sudo apt update
 ```
 
-Install everything (INDI, third-party libraries and drivers, development files):
+Install INDI with all the main drivers, or pick single drivers (for example `indi-asi`):
 
 ```bash
-sudo apt install indi-all
+sudo apt install indi-full
 ```
 
 Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.

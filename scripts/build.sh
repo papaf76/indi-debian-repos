@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build INDI core, 3rd-party libs and 3rd-party drivers inside a Debian container.
+# Build INDI core and one package per 3rd-party library/driver (the same layout as
+# the upstream Ubuntu PPA, including the indi-full meta package) in a Debian container.
 # Usage: INDI_TAG=vX THIRDPARTY_TAG=vY scripts/build.sh <output-dir>
 # Runs as root and installs packages: use only in a throwaway container.
 set -euo pipefail
@@ -13,26 +14,11 @@ export DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck"
 
 apt-get update
 apt-get install -y --no-install-recommends \
-    build-essential git ca-certificates fakeroot
+    build-essential git ca-certificates fakeroot apt-utils
 
-# build_package <source-dir> <version> [extra build deps...]
-build_package() {
-    local src=$1 version=$2; shift 2
-    cd "$src"
-    local name
-    name=$(sed -n 's/^Source: *//p' debian/control)
-    printf '%s (%s) %s; urgency=medium\n\n  * Automated build of the upstream release.\n\n -- INDI auto builder <noreply@users.noreply.github.com>  %s\n' \
-        "$name" "$version" "$CODENAME" "$(date -R)" > debian/changelog
-    apt-get build-dep -y --no-install-recommends ./
-    if [ $# -gt 0 ]; then apt-get install -y --no-install-recommends "$@"; fi
-    dpkg-buildpackage -b -uc -us
-    cd "$WORK"
-}
-
-# Move the built packages to $OUT (debug symbols are dropped to save space).
-collect() {
-    find "$WORK" -maxdepth 2 -name '*-dbgsym_*' -delete
-    find "$WORK" -maxdepth 2 -name '*.deb' -exec mv -t "$OUT" {} +
+# install_build_deps <source-dir>
+install_build_deps() {
+    (cd "$1" && apt-get build-dep -y --no-remove --no-install-recommends ./)
 }
 
 clone() {
@@ -43,46 +29,103 @@ cd "$WORK"
 
 # 1. INDI core
 clone indi "$INDI_TAG" core/indi
-build_package "$WORK/core/indi" "${INDI_TAG#v}-1~${CODENAME}1"
-collect
+cd core/indi
+printf 'libindi (%s) %s; urgency=medium\n\n  * Automated build of the upstream release.\n\n -- INDI auto builder <noreply@users.noreply.github.com>  %s\n' \
+    "${INDI_TAG#v}-1~${CODENAME}1" "$CODENAME" "$(date -R)" > debian/changelog
+install_build_deps .
+dpkg-buildpackage -b -uc -us
+cd "$WORK"
+find core -maxdepth 1 -name '*-dbgsym_*' -delete
+find core -maxdepth 1 -name '*.deb' -exec mv -t "$OUT" {} +
 apt-get install -y "$OUT"/*.deb
 
-# 2. 3rd-party libraries (vendor SDKs), then 3. drivers that link against them
-clone indi-3rdparty "$THIRDPARTY_TAG" 3rdparty-src
-for part in libs drivers; do
-    dir="$WORK/$part/src"
-    mkdir -p "$WORK/$part"
-    cp -a 3rdparty-src "$dir"
-    mv "$dir/debian" "$dir/debian.upstream"
-    cp -a "$dir/debian.upstream/indi-3rdparty-$part" "$dir/debian"
-    extra=()
-    if [ "$part" = drivers ]; then
-        # Optional drivers are silently skipped by CMake without these.
-        extra=(libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev
-               libswscale-dev libgpiod-dev libnutclient-dev)
-    fi
-    build_package "$dir" "${THIRDPARTY_TAG#v}-1~${CODENAME}1" "${extra[@]}"
-    collect
-    apt-get install -y "$OUT"/*.deb
+# 2. 3rd party: one source package per directory in upstream's debian/
+clone indi-3rdparty "$THIRDPARTY_TAG" 3rdparty
+SRC="$WORK/3rdparty"
+ARCH=$(dpkg --print-architecture)
+# Left out: the all-in-one bundles, a fork of the system libgphoto2, large data
+# downloads and helpers that are not INDI drivers.
+SKIP=" indi-3rdparty-libs indi-3rdparty-drivers libgphoto2 astrometry-data qtkeychain obsolete "
+
+pending=()
+# Libraries first, so that drivers find them.
+for d in "$SRC"/debian/lib*/ "$SRC"/debian/indi*/; do
+    pkg=$(basename "$d")
+    [[ $SKIP == *" $pkg "* ]] && continue
+    [ -f "$d/control" ] || continue
+    archs=" $(sed -n 's/^Architecture: *//p' "$d/control" | head -1) "
+    [[ $archs == *" any "* || $archs == *" all "* || $archs == *" $ARCH "* ]] || continue
+    pending+=("$pkg")
 done
 
-# 4. indi-all: an empty meta package that pulls in everything built above
-core="${INDI_TAG#v}-1~${CODENAME}1"
-third="${THIRDPARTY_TAG#v}-1~${CODENAME}1"
-mkdir -p "$WORK/indi-all/DEBIAN"
-cat > "$WORK/indi-all/DEBIAN/control" <<CONTROL
-Package: indi-all
-Version: $core
-Architecture: all
-Maintainer: INDI auto builder <noreply@users.noreply.github.com>
-Section: science
-Priority: optional
-Depends: indi-bin (= $core), libindi1 (= $core), libindi-data (= $core), libindi-dev (= $core), indi-3rdparty-libs (= $third), indi-3rdparty-drivers (= $third)
-Description: everything from INDI and INDI 3rd party (meta package)
- Installs the INDI server, core drivers, development files and all the
- third-party libraries and drivers built by this repository.
-CONTROL
-dpkg-deb --root-owner-group --build "$WORK/indi-all" "$OUT/indi-all_${core}_all.deb"
-apt-get install -y "$OUT"/indi-all_*.deb
+# Same directory layout as upstream's make_deb_pkgs script.
+prepare() {
+    local pkg=$1 dir="$WORK/pkg/$1/src"
+    mkdir -p "$dir"
+    cp -a "$SRC/debian/$pkg" "$dir/debian"
+    cp -a "$SRC/cmake_modules" "$dir/"
+    if [ -d "$SRC/$pkg" ]; then
+        cp -a "$SRC/$pkg" "$dir/"
+        cp -a "$SRC/cmake_modules" "$dir/$pkg/"
+    fi
+    rm -rf "$dir/debian/source"
+    # A release suffix makes every upstream release an upgrade, even for
+    # drivers whose own version number did not change.
+    local version
+    version=$(dpkg-parsechangelog -l "$dir/debian/changelog" -S Version)
+    sed -i "1s/([^)]*)/(${version}+indi${THIRDPARTY_TAG#v}~${CODENAME}1)/" "$dir/debian/changelog"
+}
+
+failed=()
+while [ ${#pending[@]} -gt 0 ]; do
+    deferred=()
+    progress=0
+    for pkg in "${pending[@]}"; do
+        dir="$WORK/pkg/$pkg/src"
+        [ -d "$dir" ] || prepare "$pkg"
+        if ! install_build_deps "$dir" > "$WORK/pkg/$pkg/deps.log" 2>&1; then
+            deferred+=("$pkg")   # may depend on a package not built yet
+            continue
+        fi
+        progress=1
+        echo "::group::Build $pkg"
+        if (cd "$dir" && dpkg-buildpackage -b -uc -us) > "$WORK/pkg/$pkg/build.log" 2>&1; then
+            find "$WORK/pkg/$pkg" -maxdepth 1 -name '*-dbgsym_*' -delete
+            if [[ $pkg == lib* ]]; then
+                apt-get install -y "$WORK/pkg/$pkg"/*.deb || failed+=("$pkg (install)")
+            fi
+            find "$WORK/pkg/$pkg" -maxdepth 1 -name '*.deb' -exec mv -t "$OUT" {} +
+        else
+            tail -n 60 "$WORK/pkg/$pkg/build.log"
+            failed+=("$pkg (build: $(grep -m1 -E 'error:|Error [0-9]|dpkg-buildpackage: error' "$WORK/pkg/$pkg/build.log" | cut -c1-200))")
+        fi
+        echo "::endgroup::"
+        rm -rf "$dir"
+    done
+    if [ "$progress" = 0 ]; then
+        for pkg in "${deferred[@]}"; do
+            failed+=("$pkg (dependencies: $(grep -E 'Depends:|^E:' "$WORK/pkg/$pkg/deps.log" | head -2 | tr -s ' \n' ' ' | cut -c1-200))")
+        done
+        break
+    fi
+    pending=("${deferred[@]}")
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "::warning title=Packages not built on $ARCH::$(printf '%s; ' "${failed[@]}")"
+fi
+
+# 3. indi-full must install from what was built, or nothing gets published.
+(cd "$OUT" && apt-ftparchive packages . > "$WORK/Packages")
+mkdir -p "$WORK/local" && cp "$WORK/Packages" "$WORK/local/"
+cp "$OUT"/*.deb "$WORK/local/"
+echo "deb [trusted=yes] file://$WORK/local ./" > /etc/apt/sources.list.d/local.list
+chmod -R a+rX "$WORK"
+apt-get update
+if ! apt-get install -y indi-full > "$WORK/full.log" 2>&1; then
+    cat "$WORK/full.log"
+    echo "::error title=indi-full does not install on $ARCH::$(grep -E 'Depends:|^E:' "$WORK/full.log" | tr -s ' \n' ' ' | cut -c1-900)"
+    exit 1
+fi
 
 ls -lh "$OUT"
