@@ -17,10 +17,10 @@ echo "deb [signed-by=/usr/share/keyrings/indi-repo.gpg] https://papaf76.github.i
 sudo apt update
 ```
 
-Install INDI with the third-party libraries and drivers:
+Install everything (INDI, third-party libraries and drivers, development files):
 
 ```bash
-sudo apt install indi-bin indi-3rdparty-libs indi-3rdparty-drivers
+sudo apt install indi-all
 ```
 
 Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.

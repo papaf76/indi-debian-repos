@@ -66,4 +66,23 @@ for part in libs drivers; do
     apt-get install -y "$OUT"/*.deb
 done
 
+# 4. indi-all: an empty meta package that pulls in everything built above
+core="${INDI_TAG#v}-1~${CODENAME}1"
+third="${THIRDPARTY_TAG#v}-1~${CODENAME}1"
+mkdir -p "$WORK/indi-all/DEBIAN"
+cat > "$WORK/indi-all/DEBIAN/control" <<CONTROL
+Package: indi-all
+Version: $core
+Architecture: all
+Maintainer: INDI auto builder <noreply@users.noreply.github.com>
+Section: science
+Priority: optional
+Depends: indi-bin (= $core), libindi1 (= $core), libindi-data (= $core), libindi-dev (= $core), indi-3rdparty-libs (= $third), indi-3rdparty-drivers (= $third)
+Description: everything from INDI and INDI 3rd party (meta package)
+ Installs the INDI server, core drivers, development files and all the
+ third-party libraries and drivers built by this repository.
+CONTROL
+dpkg-deb --root-owner-group --build "$WORK/indi-all" "$OUT/indi-all_${core}_all.deb"
+apt-get install -y "$OUT"/indi-all_*.deb
+
 ls -lh "$OUT"
