@@ -85,6 +85,26 @@ prepare() {
 }
 
 failed=()
+declare -A waiting   # library package -> built .deb files not yet installed
+
+# Install built libraries, retrying those that waited for another library.
+install_waiting() {
+    local pkg again=1
+    while [ "$again" = 1 ]; do
+        again=0
+        for pkg in "${!waiting[@]}"; do
+            # shellcheck disable=SC2086  # a list of file names without spaces
+            if apt-get install -y ${waiting[$pkg]} > "$WORK/pkg/$pkg/install.log" 2>&1; then
+                unset "waiting[$pkg]"
+                again=1
+                progress=1
+            else
+                apt-get -f install -y > /dev/null    # leave apt usable
+            fi
+        done
+    done
+}
+
 while [ ${#pending[@]} -gt 0 ]; do
     deferred=()
     progress=0
@@ -100,11 +120,10 @@ while [ ${#pending[@]} -gt 0 ]; do
         if (cd "$dir" && dpkg-buildpackage -b -uc -us) > "$WORK/pkg/$pkg/build.log" 2>&1; then
             find "$WORK/pkg/$pkg" -maxdepth 1 -name '*-dbgsym_*' -delete
             if [[ $pkg == lib* ]]; then
-                if ! apt-get install -y "$WORK/pkg/$pkg"/*.deb > "$WORK/pkg/$pkg/install.log" 2>&1; then
-                    cat "$WORK/pkg/$pkg/install.log"
-                    failed+=("$pkg (install: $(grep -E 'trying to overwrite|Depends:|^E:|^dpkg: error' "$WORK/pkg/$pkg/install.log" | head -3 | tr -s ' \n' ' ' | cut -c1-250))")
-                    apt-get -f install -y    # leave apt usable for the next package
-                fi
+                # Installed below: a library may need one that is not built yet.
+                for f in "$WORK/pkg/$pkg"/*.deb; do
+                    waiting[$pkg]+="$OUT/$(basename "$f") "
+                done
             fi
             find "$WORK/pkg/$pkg" -maxdepth 1 -name '*.deb' -exec mv -t "$OUT" {} +
         else
@@ -113,6 +132,7 @@ while [ ${#pending[@]} -gt 0 ]; do
         fi
         echo "::endgroup::"
         rm -rf "$dir"
+        install_waiting
     done
     if [ "$progress" = 0 ]; then
         for pkg in "${deferred[@]}"; do
@@ -121,6 +141,10 @@ while [ ${#pending[@]} -gt 0 ]; do
         break
     fi
     pending=("${deferred[@]}")
+done
+
+for pkg in "${!waiting[@]}"; do
+    failed+=("$pkg (install: $(grep -E 'trying to overwrite|Depends:|^E:|^dpkg: error' "$WORK/pkg/$pkg/install.log" | head -3 | tr -s ' \n' ' ' | cut -c1-250))")
 done
 
 if [ ${#failed[@]} -gt 0 ]; then
