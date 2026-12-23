@@ -6,7 +6,26 @@ Builds Debian 13 (trixie) packages, amd64 and arm64, from the latest releases of
 APT repository on GitHub Pages. No upstream source is stored here.
 Unofficial builds.
 
-## One-time setup
+## Install the packages (Debian 13, amd64 or arm64)
+
+Add the repository:
+
+```bash
+sudo apt update && sudo apt install -y curl ca-certificates
+sudo curl -fsSL https://papaf76.github.io/indi-debian-repos/indi-repo.gpg -o /usr/share/keyrings/indi-repo.gpg
+echo "deb [signed-by=/usr/share/keyrings/indi-repo.gpg] https://papaf76.github.io/indi-debian-repos trixie main" | sudo tee /etc/apt/sources.list.d/indi.list
+sudo apt update
+```
+
+Install INDI with the third-party libraries and drivers:
+
+```bash
+sudo apt install indi-bin indi-3rdparty-libs indi-3rdparty-drivers
+```
+
+Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.
+
+## One-time setup (repository maintainer)
 
 1. **Settings → Pages → Build and deployment → Source: GitHub Actions**
 2. Create a signing key on your own computer and store it as a repository secret:
@@ -19,8 +38,6 @@ Unofficial builds.
    **Settings → Secrets and variables → Actions → New repository secret**.
    Keep a backup of the key.
 3. **Actions → Build and publish INDI packages → Run workflow**
-
-The install commands are then shown at `https://<you>.github.io/indi-debian-repos/`.
 
 ## Notes
 
