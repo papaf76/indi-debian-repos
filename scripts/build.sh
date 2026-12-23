@@ -44,8 +44,9 @@ clone indi-3rdparty "$THIRDPARTY_TAG" 3rdparty
 SRC="$WORK/3rdparty"
 ARCH=$(dpkg --print-architecture)
 # Left out: the all-in-one bundles, a fork of the system libgphoto2, large data
-# downloads and helpers that are not INDI drivers.
-SKIP=" indi-3rdparty-libs indi-3rdparty-drivers libgphoto2 astrometry-data qtkeychain obsolete "
+# downloads, helpers that are not INDI drivers, and the AHP libraries (no source
+# upstream; Debian's own packages are used instead).
+SKIP=" indi-3rdparty-libs indi-3rdparty-drivers libgphoto2 astrometry-data qtkeychain obsolete libahp-gt libahp-xc "
 
 pending=()
 # Libraries first, so that drivers find them.
@@ -69,6 +70,13 @@ prepare() {
         cp -a "$SRC/cmake_modules" "$dir/$pkg/"
     fi
     rm -rf "$dir/debian/source"
+    # Debian 13 keeps firmware under /usr/lib, older .install files say /lib.
+    local f
+    for f in "$dir"/debian/*.install; do
+        if [ -f "$f" ]; then sed -i 's|^/\?lib/firmware|usr/lib/firmware|' "$f"; fi
+    done
+    # Both FLI libraries ship the same udev rule; only one package may own it.
+    if [ "$pkg" = libfli ]; then sed -i '/udev/d' "$dir/debian/libflipro2.install"; fi
     # A release suffix makes every upstream release an upgrade, even for
     # drivers whose own version number did not change.
     local version
@@ -92,7 +100,11 @@ while [ ${#pending[@]} -gt 0 ]; do
         if (cd "$dir" && dpkg-buildpackage -b -uc -us) > "$WORK/pkg/$pkg/build.log" 2>&1; then
             find "$WORK/pkg/$pkg" -maxdepth 1 -name '*-dbgsym_*' -delete
             if [[ $pkg == lib* ]]; then
-                apt-get install -y "$WORK/pkg/$pkg"/*.deb || failed+=("$pkg (install)")
+                if ! apt-get install -y "$WORK/pkg/$pkg"/*.deb > "$WORK/pkg/$pkg/install.log" 2>&1; then
+                    cat "$WORK/pkg/$pkg/install.log"
+                    failed+=("$pkg (install: $(grep -E 'trying to overwrite|Depends:|^E:|^dpkg: error' "$WORK/pkg/$pkg/install.log" | head -3 | tr -s ' \n' ' ' | cut -c1-250))")
+                    apt-get -f install -y    # leave apt usable for the next package
+                fi
             fi
             find "$WORK/pkg/$pkg" -maxdepth 1 -name '*.deb' -exec mv -t "$OUT" {} +
         else
