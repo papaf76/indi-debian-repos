@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build INDI core and one package per 3rd-party library/driver (the same layout as
 # the upstream Ubuntu PPA, including the indi-full meta package) in a Debian container.
-# Usage: INDI_TAG=vX THIRDPARTY_TAG=vY scripts/build.sh <output-dir>
+# Also builds PHD2 against these INDI packages.
+# Usage: INDI_TAG=vX THIRDPARTY_TAG=vY PHD2_TAG=vZ scripts/build.sh <output-dir>
 # Runs as root and installs packages: use only in a throwaway container.
 set -euo pipefail
-: "${INDI_TAG:?}" "${THIRDPARTY_TAG:?}"
+: "${INDI_TAG:?}" "${THIRDPARTY_TAG:?}" "${PHD2_TAG:?}"
 OUT=$(realpath -m "${1:?output dir}")
 CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
 WORK=$(mktemp -d)
@@ -38,6 +39,18 @@ cd "$WORK"
 find core -maxdepth 1 -name '*-dbgsym_*' -delete
 find core -maxdepth 1 -name '*.deb' -exec mv -t "$OUT" {} +
 apt-get install -y "$OUT"/*.deb
+
+# PHD2, using upstream's own debian/ directory. The INDI suffix makes a rebuild
+# against a newer INDI show up as an upgrade.
+git clone --depth 1 --branch "$PHD2_TAG" https://github.com/OpenPHDGuiding/phd2.git phd2/src
+cd phd2/src
+printf 'phd2 (%s) %s; urgency=medium\n\n  * Automated build of the upstream release.\n\n -- INDI auto builder <noreply@users.noreply.github.com>  %s\n' \
+    "${PHD2_TAG#v}-1+indi${INDI_TAG#v}~${CODENAME}1" "$CODENAME" "$(date -R)" > debian/changelog
+rm -rf debian/source
+install_build_deps .
+dpkg-buildpackage -b -uc -us
+cd "$WORK"
+find phd2 -maxdepth 1 -name '*.deb' ! -name '*-dbgsym_*' -exec mv -t "$OUT" {} +
 
 # 2. 3rd party: one source package per directory in upstream's debian/
 clone indi-3rdparty "$THIRDPARTY_TAG" 3rdparty
@@ -151,16 +164,16 @@ if [ ${#failed[@]} -gt 0 ]; then
     echo "::warning title=Packages not built on $ARCH::$(printf '%s; ' "${failed[@]}")"
 fi
 
-# 3. indi-full must install from what was built, or nothing gets published.
+# 3. indi-full and phd2 must install from what was built, or nothing gets published.
 (cd "$OUT" && apt-ftparchive packages . > "$WORK/Packages")
 mkdir -p "$WORK/local" && cp "$WORK/Packages" "$WORK/local/"
 cp "$OUT"/*.deb "$WORK/local/"
 echo "deb [trusted=yes] file://$WORK/local ./" > /etc/apt/sources.list.d/local.list
 chmod -R a+rX "$WORK"
 apt-get update
-if ! apt-get install -y indi-full > "$WORK/full.log" 2>&1; then
+if ! apt-get install -y indi-full phd2 > "$WORK/full.log" 2>&1; then
     cat "$WORK/full.log"
-    echo "::error title=indi-full does not install on $ARCH::$(grep -E 'Depends:|^E:' "$WORK/full.log" | tr -s ' \n' ' ' | cut -c1-900)"
+    echo "::error title=indi-full or phd2 does not install on $ARCH::$(grep -E 'Depends:|^E:' "$WORK/full.log" | tr -s ' \n' ' ' | cut -c1-900)"
     exit 1
 fi
 

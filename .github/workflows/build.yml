@@ -25,6 +25,7 @@ jobs:
     outputs:
       indi: ${{ steps.v.outputs.indi }}
       thirdparty: ${{ steps.v.outputs.thirdparty }}
+      phd2: ${{ steps.v.outputs.phd2 }}
       build: ${{ steps.v.outputs.build }}
     steps:
       - id: v
@@ -37,12 +38,16 @@ jobs:
           set -euo pipefail
           indi=$(gh api repos/indilib/indi/releases/latest --jq .tag_name)
           third=$(gh api repos/indilib/indi-3rdparty/releases/latest --jq .tag_name)
+          # Newest stable tag; development tags such as v2.6.14dev1 are ignored.
+          phd2=$(git ls-remote --tags --refs https://github.com/OpenPHDGuiding/phd2.git |
+            sed 's|.*refs/tags/||' | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1)
+          test -n "$phd2"
           published=$(curl -fsSL "$SITE/versions.txt" || true)
           build=true
-          if [ "$EVENT" = schedule ] && [ "$published" = "$indi $third" ]; then build=false; fi
-          if [ "$EVENT" = workflow_dispatch ] && [ "$FORCE" != true ] && [ "$published" = "$indi $third" ]; then build=false; fi
-          { echo "indi=$indi"; echo "thirdparty=$third"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
-          echo "Upstream: $indi $third / published: ${published:-none} / build: $build"
+          if [ "$EVENT" = schedule ] && [ "$published" = "$indi $third $phd2" ]; then build=false; fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FORCE" != true ] && [ "$published" = "$indi $third $phd2" ]; then build=false; fi
+          { echo "indi=$indi"; echo "thirdparty=$third"; echo "phd2=$phd2"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+          echo "Upstream: $indi $third $phd2 / published: ${published:-none} / build: $build"
 
   build:
     needs: check
@@ -63,8 +68,9 @@ jobs:
         env:
           INDI_TAG: ${{ needs.check.outputs.indi }}
           THIRDPARTY_TAG: ${{ needs.check.outputs.thirdparty }}
+          PHD2_TAG: ${{ needs.check.outputs.phd2 }}
         run: |
-          docker run --rm -e INDI_TAG -e THIRDPARTY_TAG \
+          docker run --rm -e INDI_TAG -e THIRDPARTY_TAG -e PHD2_TAG \
             -v "$PWD:/src" -w /src debian:trixie scripts/build.sh /src/out
       - uses: actions/upload-artifact@v4
         with:
@@ -107,11 +113,12 @@ jobs:
         env:
           INDI: ${{ needs.check.outputs.indi }}
           THIRD: ${{ needs.check.outputs.thirdparty }}
+          PHD2: ${{ needs.check.outputs.phd2 }}
           SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
         run: |
           sudo apt-get update && sudo apt-get install -y apt-utils
           scripts/make-repo.sh debs site "$SITE"
-          echo "$INDI $THIRD" > site/versions.txt
+          echo "$INDI $THIRD $PHD2" > site/versions.txt
           size=$(du -sm site | cut -f1)
           echo "Site size: ${size} MB"
           if [ "$size" -gt 1000 ]; then echo "::error::Site exceeds the GitHub Pages 1 GB limit"; exit 1; fi

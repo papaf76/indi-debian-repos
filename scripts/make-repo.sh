@@ -37,6 +37,6 @@ cat > index.html <<HTML
 sudo curl -fsSL $URL/indi-repo.gpg -o /usr/share/keyrings/indi-repo.gpg
 echo "deb [signed-by=/usr/share/keyrings/indi-repo.gpg] $URL $SUITE main" | sudo tee /etc/apt/sources.list.d/indi.list
 sudo apt update
-sudo apt install indi-full
+sudo apt install indi-full phd2
 </pre>
 HTML

@@ -2,7 +2,8 @@
 
 Builds Debian 13 (trixie) packages, amd64 and arm64, from the latest releases of
 [indi](https://github.com/indilib/indi) and
-[indi-3rdparty](https://github.com/indilib/indi-3rdparty), and serves them as an
+[indi-3rdparty](https://github.com/indilib/indi-3rdparty), plus
+[PHD2](https://github.com/OpenPHDGuiding/phd2),, and serves them as an
 APT repository on GitHub Pages. Packages are split like in the upstream Ubuntu PPA:
 one per library and driver, plus the `indi-full` meta package. No upstream source is stored here.
 Unofficial builds.
@@ -22,6 +23,13 @@ Install INDI with all the main drivers, or pick single drivers (for example `ind
 
 ```bash
 sudo apt install indi-full
+```
+
+Install PHD2 for guiding (cameras and mounts are reached through INDI; the
+built-in proprietary camera SDKs are not included):
+
+```bash
+sudo apt install phd2
 ```
 
 Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.
