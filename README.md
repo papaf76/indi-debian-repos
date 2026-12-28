@@ -34,6 +34,12 @@ sudo apt install phd2
 
 Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.
 
+## Firmware loading (Meade DSI, QHY, SBIG)
+
+The repository ships its own `fxload`, which replaces Debian's older one and works
+with the udev rules in these packages, unchanged. It comes in automatically with
+`indi-dsi`, `libqhy` and `libsbig`. Replug the camera after installing.
+
 ## One-time setup (repository maintainer)
 
 1. **Settings → Pages → Build and deployment → Source: GitHub Actions**

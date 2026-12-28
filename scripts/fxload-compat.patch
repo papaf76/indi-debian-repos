@@ -1,0 +1,49 @@
+diff --git a/examples/fxload.c b/examples/fxload.c
+index 0e5fdf42..6046579b 100644
+--- a/examples/fxload.c
++++ b/examples/fxload.c
+@@ -66,7 +66,7 @@ void logerror(const char *format, ...)
+ }
+ 
+ static int print_usage(int error_code) {
+-	fprintf(stderr, "\nUsage: fxload [-v] [-V] [-t type] [-d vid:pid] [-p bus,addr] [-s loader] -i firmware\n");
++	fprintf(stderr, "\nUsage: fxload [-v] [-V] [-t type] [-d vid:pid] [-p bus,addr | -D /dev/bus/usb/BBB/DDD] [-s loader] -i firmware\n");
+ 	fprintf(stderr, "  -i <path>       -- Firmware to upload\n");
+ 	fprintf(stderr, "  -s <path>       -- Second stage loader\n");
+ 	fprintf(stderr, "  -t <type>       -- Target type: an21, fx, fx2, fx2lp, fx3\n");
+@@ -98,7 +98,7 @@ int main(int argc, char*argv[])
+ 	libusb_device_handle *device = NULL;
+ 	struct libusb_device_descriptor desc;
+ 
+-	while ((opt = getopt(argc, argv, "qvV?hd:p:i:I:s:S:t:")) != EOF)
++	while ((opt = getopt(argc, argv, "qvV?hd:p:D:i:I:s:S:t:")) != EOF)
+ 		switch (opt) {
+ 
+ 		case 'd':
+@@ -117,6 +117,15 @@ int main(int argc, char*argv[])
+ 			}
+ 			break;
+ 
++		case 'D':
++			/* old fxload syntax: usbfs node, /dev/bus/usb/BBB/DDD */
++			device_path = optarg;
++			if (sscanf(device_path, "/dev/bus/usb/%u/%u", &busnum, &devaddr) != 2 ) {
++				fputs ("please specify the device as \"/dev/bus/usb/BBB/DDD\"\n", stderr);
++				return -1;
++			}
++			break;
++
+ 		case 'i':
+ 		case 'I':
+ 			path[FIRMWARE] = optarg;
+@@ -159,6 +168,10 @@ int main(int argc, char*argv[])
+ 		return print_usage(-1);
+ 	}
+ 
++	/* like the old fxload, assume an21 when only the device is given */
++	if ((type == NULL) && (device_path != NULL))
++		type = "an21";
++
+ 	/* determine the target type */
+ 	if (type != NULL) {
+ 		for (i=0; i<FX_TYPE_MAX; i++) {

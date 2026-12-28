@@ -7,6 +7,7 @@
 set -euo pipefail
 : "${INDI_TAG:?}" "${THIRDPARTY_TAG:?}" "${PHD2_TAG:?}"
 OUT=$(realpath -m "${1:?output dir}")
+SCRIPTS=$(dirname "$(realpath "$0")")
 CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
 WORK=$(mktemp -d)
 mkdir -p "$OUT"
@@ -51,6 +52,40 @@ install_build_deps .
 dpkg-buildpackage -b -uc -us
 cd "$WORK"
 find phd2 -maxdepth 1 -name '*.deb' ! -name '*-dbgsym_*' -exec mv -t "$OUT" {} +
+
+# fxload: Debian's 2008 version cannot run all the firmware udev rules shipped by
+# INDI (no "-p bus,addr", no FX3). Build libusb's fxload, patched to also accept
+# the old "-D /dev/bus/usb/..." form. The higher version replaces Debian's.
+LIBUSB_TAG=v1.0.30
+FXLOAD_VERSION="${LIBUSB_TAG#v}+indi1-1~${CODENAME}1"
+apt-get install -y --no-install-recommends libusb-1.0-0-dev patch
+git clone --depth 1 --branch "$LIBUSB_TAG" https://github.com/libusb/libusb.git fxload/src
+pkg="$WORK/fxload/pkg"
+mkdir -p "$pkg/DEBIAN" "$pkg/usr/sbin" "$pkg/usr/share/doc/fxload"
+cd fxload/src/examples
+patch -p2 < "$SCRIPTS/fxload-compat.patch"
+# Stand-in for the config.h that libusb's own build would generate.
+printf '#include <stdbool.h>\n#include <stddef.h>\n#define PRINTF_FORMAT(a, b) __attribute__((format(printf, a, b)))\n' > config.h
+# shellcheck disable=SC2046  # dpkg-buildflags and pkg-config print several flags
+gcc $(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get LDFLAGS) \
+    -I. $(pkg-config --cflags libusb-1.0) -DFXLOAD_VERSION="\"$FXLOAD_VERSION\"" \
+    -o "$pkg/usr/sbin/fxload" fxload.c ezusb.c $(pkg-config --libs libusb-1.0)
+strip "$pkg/usr/sbin/fxload"
+cp ../COPYING "$SCRIPTS/fxload-compat.patch" "$pkg/usr/share/doc/fxload/"
+cat > "$pkg/DEBIAN/control" <<CONTROL
+Package: fxload
+Version: $FXLOAD_VERSION
+Architecture: $(dpkg --print-architecture)
+Maintainer: INDI auto builder <noreply@users.noreply.github.com>
+Section: admin
+Priority: optional
+Depends: libc6, libusb-1.0-0 (>= 2:1.0.27)
+Description: firmware download to EZ-USB devices (libusb version)
+ libusb's fxload, extended to accept the -D device syntax of the older fxload.
+CONTROL
+dpkg-deb --root-owner-group --build "$pkg" "$OUT/fxload_${FXLOAD_VERSION}_$(dpkg --print-architecture).deb"
+apt-get install -y "$OUT"/fxload_*.deb
+cd "$WORK"
 
 # 2. 3rd party: one source package per directory in upstream's debian/
 clone indi-3rdparty "$THIRDPARTY_TAG" 3rdparty
@@ -171,10 +206,17 @@ cp "$OUT"/*.deb "$WORK/local/"
 echo "deb [trusted=yes] file://$WORK/local ./" > /etc/apt/sources.list.d/local.list
 chmod -R a+rX "$WORK"
 apt-get update
-if ! apt-get install -y indi-full phd2 > "$WORK/full.log" 2>&1; then
+if ! apt-get install -y indi-full indi-dsi libqhy libsbig phd2 fxload > "$WORK/full.log" 2>&1; then
     cat "$WORK/full.log"
     echo "::error title=indi-full or phd2 does not install on $ARCH::$(grep -E 'Depends:|^E:' "$WORK/full.log" | tr -s ' \n' ' ' | cut -c1-900)"
     exit 1
 fi
+
+# The packages that load firmware must pull in our fxload.
+for f in "$OUT"/{indi-dsi,libqhy,libsbig}_*.deb; do
+    dpkg-deb -f "$f" Depends | grep -qw fxload ||
+        { echo "::error::$(basename "$f") does not depend on fxload"; exit 1; }
+done
+test "$(dpkg-query -W -f='${Version}' fxload)" = "$FXLOAD_VERSION"
 
 ls -lh "$OUT"
