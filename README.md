@@ -36,9 +36,14 @@ Later releases arrive through the usual `sudo apt update && sudo apt upgrade`.
 
 ## Firmware loading (Meade DSI, QHY, SBIG)
 
-The repository ships its own `fxload`, which replaces Debian's older one and works
-with the udev rules in these packages, unchanged. It comes in automatically with
-`indi-dsi`, `libqhy` and `libsbig`. Replug the camera after installing.
+Some cameras get their firmware from the computer when plugged in. Debian's
+`fxload` does this and stays untouched. Two changes are made to upstream:
+
+- The Meade DSI rule is rewritten to the syntax Debian's `fxload` understands.
+- Debian's `fxload` cannot load the FX3 chip of newer QHY cameras, so those rules
+  use `indi-fxload` (libusb's program, in `/usr/lib/indi-fxload/`).
+
+Replug the camera after installing or upgrading.
 
 ## One-time setup (repository maintainer)
 

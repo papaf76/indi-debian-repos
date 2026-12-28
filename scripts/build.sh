@@ -53,38 +53,39 @@ dpkg-buildpackage -b -uc -us
 cd "$WORK"
 find phd2 -maxdepth 1 -name '*.deb' ! -name '*-dbgsym_*' -exec mv -t "$OUT" {} +
 
-# fxload: Debian's 2008 version cannot run all the firmware udev rules shipped by
-# INDI (no "-p bus,addr", no FX3). Build libusb's fxload, patched to also accept
-# the old "-D /dev/bus/usb/..." form. The higher version replaces Debian's.
+# indi-fxload: Debian's fxload (2008) cannot load Cypress FX3 chips, used by the
+# newer QHY cameras. Ship libusb's unmodified fxload in a private directory, used
+# only by those udev rules. Debian's own fxload is left alone.
 LIBUSB_TAG=v1.0.30
-FXLOAD_VERSION="${LIBUSB_TAG#v}+indi1-1~${CODENAME}1"
-apt-get install -y --no-install-recommends libusb-1.0-0-dev patch
+INDI_FXLOAD=/usr/lib/indi-fxload/fxload
+INDI_FXLOAD_VERSION="${LIBUSB_TAG#v}-1~${CODENAME}1"
+apt-get install -y --no-install-recommends libusb-1.0-0-dev pkg-config
 git clone --depth 1 --branch "$LIBUSB_TAG" https://github.com/libusb/libusb.git fxload/src
 pkg="$WORK/fxload/pkg"
-mkdir -p "$pkg/DEBIAN" "$pkg/usr/sbin" "$pkg/usr/share/doc/fxload"
+mkdir -p "$pkg/DEBIAN" "$pkg/usr/lib/indi-fxload" "$pkg/usr/share/doc/indi-fxload"
 cd fxload/src/examples
-patch -p2 < "$SCRIPTS/fxload-compat.patch"
 # Stand-in for the config.h that libusb's own build would generate.
 printf '#include <stdbool.h>\n#include <stddef.h>\n#define PRINTF_FORMAT(a, b) __attribute__((format(printf, a, b)))\n' > config.h
 # shellcheck disable=SC2046  # dpkg-buildflags and pkg-config print several flags
 gcc $(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get LDFLAGS) \
-    -I. $(pkg-config --cflags libusb-1.0) -DFXLOAD_VERSION="\"$FXLOAD_VERSION\"" \
-    -o "$pkg/usr/sbin/fxload" fxload.c ezusb.c $(pkg-config --libs libusb-1.0)
-strip "$pkg/usr/sbin/fxload"
-cp ../COPYING "$SCRIPTS/fxload-compat.patch" "$pkg/usr/share/doc/fxload/"
+    -I. $(pkg-config --cflags libusb-1.0) -DFXLOAD_VERSION="\"$INDI_FXLOAD_VERSION\"" \
+    -o "$pkg$INDI_FXLOAD" fxload.c ezusb.c $(pkg-config --libs libusb-1.0)
+strip "$pkg$INDI_FXLOAD"
+cp ../COPYING "$pkg/usr/share/doc/indi-fxload/copyright"
 cat > "$pkg/DEBIAN/control" <<CONTROL
-Package: fxload
-Version: $FXLOAD_VERSION
+Package: indi-fxload
+Version: $INDI_FXLOAD_VERSION
 Architecture: $(dpkg --print-architecture)
 Maintainer: INDI auto builder <noreply@users.noreply.github.com>
-Section: admin
+Section: science
 Priority: optional
 Depends: libc6, libusb-1.0-0 (>= 2:1.0.27)
-Description: firmware download to EZ-USB devices (libusb version)
- libusb's fxload, extended to accept the -D device syntax of the older fxload.
+Description: FX3 capable firmware loader for INDI camera udev rules
+ libusb's fxload, installed in a private directory so that it does not replace
+ the fxload package of Debian.
 CONTROL
-dpkg-deb --root-owner-group --build "$pkg" "$OUT/fxload_${FXLOAD_VERSION}_$(dpkg --print-architecture).deb"
-apt-get install -y "$OUT"/fxload_*.deb
+dpkg-deb --root-owner-group --build "$pkg" "$OUT/indi-fxload_${INDI_FXLOAD_VERSION}_$(dpkg --print-architecture).deb"
+apt-get install -y "$OUT"/indi-fxload_*.deb
 cd "$WORK"
 
 # 2. 3rd party: one source package per directory in upstream's debian/
@@ -127,9 +128,30 @@ prepare() {
     if [ "$pkg" = libfli ]; then sed -i '/udev/d' "$dir/debian/libflipro2.install"; fi
     # A release suffix makes every upstream release an upgrade, even for
     # drivers whose own version number did not change.
+    # Firmware loading on Debian 13. "revision" is raised for changed packages
+    # so that machines which already have them get the update.
+    local revision=1 rules
+    case $pkg in
+    indi-dsi)
+        # Upstream's "-p bus,addr" is unknown to Debian's fxload.
+        revision=2
+        rules="$dir/indi-dsi/99-meadedsi.rules"
+        sed -i 's|-p \$env{BUSNUM},\$env{DEVNUM}|-D $env{DEVNAME}|' "$rules"
+        ;;
+    libqhy)
+        # FX3 rules only: Debian's fxload cannot load that chip.
+        revision=2
+        rules="$dir/libqhy/85-qhyccd.rules"
+        sed -i '/-t fx3 /{
+            s|/sbin/fxload|'"$INDI_FXLOAD"'|
+            s|-D \$env{DEVNAME}|-p $env{BUSNUM},$env{DEVNUM}|
+        }' "$rules"
+        sed -i '/^Depends:/s/\bfxload\b/fxload, indi-fxload/' "$dir/debian/control"
+        ;;
+    esac
     local version
     version=$(dpkg-parsechangelog -l "$dir/debian/changelog" -S Version)
-    sed -i "1s/([^)]*)/(${version}+indi${THIRDPARTY_TAG#v}~${CODENAME}1)/" "$dir/debian/changelog"
+    sed -i "1s/([^)]*)/(${version}+indi${THIRDPARTY_TAG#v}~${CODENAME}${revision})/" "$dir/debian/changelog"
 }
 
 failed=()
@@ -206,17 +228,28 @@ cp "$OUT"/*.deb "$WORK/local/"
 echo "deb [trusted=yes] file://$WORK/local ./" > /etc/apt/sources.list.d/local.list
 chmod -R a+rX "$WORK"
 apt-get update
-if ! apt-get install -y indi-full indi-dsi libqhy libsbig phd2 fxload > "$WORK/full.log" 2>&1; then
+if ! apt-get install -y indi-full indi-dsi libqhy libsbig phd2 indi-fxload > "$WORK/full.log" 2>&1; then
     cat "$WORK/full.log"
     echo "::error title=indi-full or phd2 does not install on $ARCH::$(grep -E 'Depends:|^E:' "$WORK/full.log" | tr -s ' \n' ' ' | cut -c1-900)"
     exit 1
 fi
 
-# The packages that load firmware must pull in our fxload.
-for f in "$OUT"/{indi-dsi,libqhy,libsbig}_*.deb; do
-    dpkg-deb -f "$f" Depends | grep -qw fxload ||
-        { echo "::error::$(basename "$f") does not depend on fxload"; exit 1; }
-done
-test "$(dpkg-query -W -f='${Version}' fxload)" = "$FXLOAD_VERSION"
+# Check the firmware rules as shipped, in case upstream changes their wording.
+check=$(mktemp -d)
+for f in "$OUT"/{indi-dsi,libqhy}_*.deb; do dpkg-deb -x "$f" "$check"; done
+dsi=$(find "$check" -name 99-meadedsi.rules)
+qhy=$(find "$check" -name 85-qhyccd.rules)
+# Meade DSI: every loader line must use the syntax of Debian's fxload.
+if ! grep -q -- '/sbin/fxload .*-D \$env{DEVNAME}' "$dsi" || grep -q -- ' -p ' "$dsi"; then
+    echo "::error::unexpected Meade DSI udev rules"; exit 1
+fi
+# QHY: FX3 lines use indi-fxload, all other lines Debian's fxload.
+if ! grep -q -- "$INDI_FXLOAD -t fx3 .*-p " "$qhy" ||
+    grep -- '-t fx3' "$qhy" | grep -v -- "$INDI_FXLOAD .*-p " ||
+    grep -v -- '-t fx3' "$qhy" | grep -q -- "$INDI_FXLOAD"; then
+    echo "::error::unexpected QHY udev rules"; exit 1
+fi
+dpkg-deb -f "$OUT"/libqhy_*.deb Depends | grep -qw indi-fxload ||
+    { echo "::error::libqhy does not depend on indi-fxload"; exit 1; }
 
 ls -lh "$OUT"
